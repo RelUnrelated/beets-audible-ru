@@ -51,8 +51,8 @@ def search_goodreads(api_key: str, keywords: str) -> ET.Element:
 
 
 def get_book_info(asin: str, region: str) -> tuple[Book, BookChapters]:
-    book_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}?region={region}&update=1"))
-    chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}/chapters?region={region}&update=1"))
+    book_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}?region={region}"))
+    chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}/chapters?region={region}"))
     book = Book.from_audnex_book(book_response)
     book_chapters = BookChapters.from_audnex_chapter_info(chapter_response)
     return book, book_chapters
@@ -89,15 +89,15 @@ def make_request(url: str) -> bytes | None:
                 return response.read()
         except HTTPError as e:
             if e.code == 404:
-                print(f"Error while requesting {url}: status code {e.code}, {e.reason}")
+                print(f"Error while requesting {url}: status code {e.code}, {e.reason}", file=__import__("sys").stderr)
                 raise e
             if e.code == 429:
                 reset_seconds = e.headers.get("retry-after")
                 if reset_seconds:
                     reset_seconds = int(reset_seconds)
-                    print(f"got ratelimited, rate limit resets in {reset_seconds}, updating sleep duration")
+                    print(f"got ratelimited, rate limit resets in {reset_seconds}, updating sleep duration", file=__import__("sys").stderr)
                     sleep_time = reset_seconds + 1
-            print(f"Error while requesting {url}, attempt {n + 1}/{num_retries}: status code {e.code}, {e.reason}")
+            print(f"Error while requesting {url}, attempt {n + 1}/{num_retries}: status code {e.code}, {e.reason}", file=__import__("sys").stderr)
             if n < num_retries - 1:
                 sleep(sleep_time)
                 sleep_time *= n

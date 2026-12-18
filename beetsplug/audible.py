@@ -630,7 +630,7 @@ class Audible(MetadataSourcePlugin):
 
         ui.print_("Current book region code:", colorize(color_name, current_book_region_code))
 
-        task.lookup_candidates()
+        task.lookup_candidates([])
 
 
 def get_item_region(item) -> str | None:
