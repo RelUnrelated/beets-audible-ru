@@ -157,12 +157,36 @@ class Audible(MetadataSourcePlugin):
         query = re.sub(abridged_indicator, "", query)
 
         # The book level region has a higher priority than the config level.
-        region = get_item_region(items[0])
-        if region is None:
-            region = self.config["region"].get()
+        book_region = get_item_region(items[0])
+        region = book_region if book_region is not None else self.config["region"].get()
 
-        self._log.debug(f"Searching Audible for {query} in the '{region}' region")
-        albums = self.get_albums(query, region)
+        albums = []
+        matched_by_asin = False
+        orig_album = (items[0].album or "").strip().lower()
+        orig_artists = {
+            (items[0].albumartist or "").strip().lower(),
+            (items[0].artist or "").strip().lower(),
+        }
+        is_manual_search = (
+            (album or "").strip().lower() != orig_album
+            or (not va_likely and (artist or "").strip().lower() not in orig_artists)
+        )
+        if not is_manual_search:
+            embedded_asin, embedded_region = self._extract_embedded_asin(items[0].path)
+            if embedded_asin:
+                asin_region = book_region or embedded_region or region
+                self._log.info(f"Found embedded ASIN {embedded_asin} (region '{asin_region}')")
+                try:
+                    album_info = self.get_album_info(embedded_asin, asin_region)
+                    if album_info:
+                        albums = [album_info]
+                        matched_by_asin = True
+                except Exception:
+                    self._log.debug(f"Embedded ASIN lookup failed for {embedded_asin}", exc_info=True)
+
+        if not albums:
+            self._log.debug(f"Searching Audible for {query} in the '{region}' region")
+            albums = self.get_albums(query, region)
         for a in albums:
             is_chapter_data_accurate = a.is_chapter_data_accurate
             punctuation = r"[^\w\s\d]"
@@ -177,7 +201,9 @@ class Audible(MetadataSourcePlugin):
             self._log.debug(f"Matching album name {normalized_album_name} with book title {normalized_book_title}")
             # account for different length strings
             is_likely_match = (
-                normalized_album_name in normalized_book_title or normalized_book_title in normalized_album_name
+                matched_by_asin
+                or normalized_album_name in normalized_book_title
+                or normalized_book_title in normalized_album_name
             )
             is_chapterized = len(a.tracks) == len(items)
             # matching doesn't work well if the number of files in the album doesn't match the number of chapters
@@ -195,6 +221,59 @@ class Audible(MetadataSourcePlugin):
                     f" to book {a.album} with {chapter_count_from_audible} chapters."
                 )
         return albums
+
+    def _extract_embedded_asin(self, path_bytes) -> tuple[str | None, str | None]:
+        """Extract an embedded ASIN (and optional region) from audio file tags."""
+        import base64
+        import json
+        import os
+        import mutagen
+
+        asin = None
+        region_hint = None
+        try:
+            audio = mutagen.File(os.fsdecode(path_bytes))
+        except Exception:
+            return None, None
+        if not audio or not audio.tags:
+            return None, None
+
+        for key, val in audio.tags.items():
+            k = key.lower()
+            if k == "cdek" or k in ("asin", "audible_asin") or k.endswith((":asin", ":audible_asin")):
+                raw = (
+                    val.text[0]
+                    if hasattr(val, "text") and val.text
+                    else (val[0] if isinstance(val, list) and val else val)
+                )
+                cand = (
+                    raw.decode("utf-8", "ignore") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                ).strip().upper()
+                if re.fullmatch(r"[A-Z0-9]{10}", cand):
+                    asin = cand
+                    break
+
+        for json_key in ("JSON", "----:com.apple.iTunes:JSON"):
+            raw_json = audio.tags.get(json_key)
+            if not raw_json:
+                continue
+            try:
+                blob = raw_json[0] if isinstance(raw_json, list) else raw_json
+                if isinstance(blob, str):
+                    blob = blob.encode("ascii", "ignore")
+                data = json.loads(base64.b64decode(blob).decode("utf-8", "ignore"))
+                if not asin:
+                    cand = str(data.get("asin", "")).strip().upper()
+                    if re.fullmatch(r"[A-Z0-9]{10}", cand):
+                        asin = cand
+                reg = str(data.get("region", "")).strip().lower()
+                if reg in ("au", "ca", "de", "es", "fr", "in", "it", "jp", "uk", "us"):
+                    region_hint = reg
+                break
+            except Exception:
+                pass
+
+        return asin, region_hint
 
     def maybe_align_tracks_with_items(self, album_info, items, *, is_likely_match=True) -> int | None:
         """Override chapter data from Audible with the current file list when needed."""
