@@ -52,8 +52,30 @@ def search_goodreads(api_key: str, keywords: str) -> ET.Element:
 
 def get_book_info(asin: str, region: str) -> tuple[Book, BookChapters]:
     book_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}?region={region}"))
-    chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}/chapters?region={region}"))
     book = Book.from_audnex_book(book_response)
+    try:
+        chapter_response = json.loads(make_request(f"{AUDNEX_ENDPOINT}/books/{asin}/chapters?region={region}"))
+    except HTTPError as e:
+        if e.code != 404:
+            raise
+        runtime_sec = int(book_response.get("runtimeLengthMin") or 0) * 60
+        runtime_ms = runtime_sec * 1000
+        chapter_response = {
+            "asin": asin,
+            "brandIntroDurationMs": 0,
+            "brandOutroDurationMs": 0,
+            "chapters": [
+                {
+                    "lengthMs": runtime_ms,
+                    "startOffsetMs": 0,
+                    "startOffsetSec": 0,
+                    "title": book_response.get("title", ""),
+                }
+            ],
+            "isAccurate": False,
+            "runtimeLengthMs": runtime_ms,
+            "runtimeLengthSec": runtime_sec,
+        }
     book_chapters = BookChapters.from_audnex_chapter_info(chapter_response)
     return book, book_chapters
 
@@ -100,6 +122,6 @@ def make_request(url: str) -> bytes | None:
             print(f"Error while requesting {url}, attempt {n + 1}/{num_retries}: status code {e.code}, {e.reason}", file=__import__("sys").stderr)
             if n < num_retries - 1:
                 sleep(sleep_time)
-                sleep_time *= n
+                sleep_time *= 2
             else:
                 raise e
