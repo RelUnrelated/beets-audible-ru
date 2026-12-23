@@ -27,6 +27,51 @@ from .api import (
 )
 from .goodreads import get_original_date
 
+DEFAULT_AUTHOR_SORT_COPYWORDS = [
+    "inc", "ltd", "llc", "llp", "corp", "co", "plc", "gmbh",
+    "company", "corporation", "limited", "council", "courses",
+    "institute", "university", "college", "academy", "school",
+    "press", "publishing", "publishers", "publications", "books",
+    "society", "association", "foundation", "organization",
+    "committee", "commission", "board", "bureau", "agency",
+    "department", "dept", "ministry", "office", "museum",
+    "center", "centre", "group", "team", "staff", "network",
+    "studio", "studios", "productions", "records", "audio",
+    "radio", "bbc", "npr", "ensemble", "orchestra", "collective",
+    "guides", "editors", "editorial", "various", "unknown",
+    "anonymous", "workshop", "trust", "union", "club", "services",
+]
+
+_NAME_SUFFIXES = {
+    "jr", "jr.", "sr", "sr.", "ii", "iii", "iv",
+    "phd", "ph.d.", "psyd", "psy.d.", "md", "m.d.",
+    "mph", "m.p.h.", "m.s.", "msc", "m.a.", "lcsw", "rn",
+    "edd", "ed.d.", "jd", "j.d.", "mba", "d.o.",
+    "esq", "esq.", "obe", "cbe", "mbe", "kbe",
+    "dphil", "d.phil.", "dvm", "dds", "lmft", "lpc",
+}
+_CAPS_ONLY_SUFFIXES = {"MA", "MS", "DO"}
+
+_STANDALONE_ROLES = {
+    "editor", "editors", "ed", "translator", "illustrator",
+    "foreword", "introduction", "afterword", "preface",
+    "compiler", "adapter", "contributor",
+}
+_ROLE_SEP = r"(?:\s+[-–—]\s*|\s*\()"
+_EDITOR_ROLE_RE = re.compile(
+    _ROLE_SEP
+    + r"(?:[\w\s]*\b)?(?:editor|editors|edited|compiler|compiled|adapter|adapted|contributor|ed\.?)(?:\b|(?=\s|\)|$))[^)]*\)?$",
+    re.IGNORECASE,
+)
+_SECONDARY_ROLE_RE = re.compile(
+    _ROLE_SEP
+    + r"(?:[\w\s]*\b)?(?:illustrator|illustrated|translator|translated|foreword|introduction|afterword|preface|commentary|notes|narrator|producer|abridger|abridged|retold)(?:\b|(?=\s|\)|$))[^)]*\)?$",
+    re.IGNORECASE,
+)
+_AUTHOR_SPLIT_RE = re.compile(
+    r",\s*(?!(?:inc|ltd|llc|llp|corp|co|plc|gmbh)\b\.?)",
+    re.IGNORECASE,
+)
 
 class Audible(MetadataSourcePlugin):
     data_source = "Audible"
@@ -46,11 +91,38 @@ class Audible(MetadataSourcePlugin):
                 "keep_series_reference_in_subtitle": True,
                 "goodreads_apikey": None,
                 "region": "us",
+                "strip_author_roles": True,
+                "author_sort_verbatim_prefixes": ["the"],
+                "author_sort_verbatim_phrases": ["full cast"],
+                "author_sort_copywords": DEFAULT_AUTHOR_SORT_COPYWORDS,
+                "author_sort_extra_copywords": [],
             }
         )
         self.config["goodreads_apikey"].redact = True
         # Check that a 'region' value in the config is one of the provided choices
         self.config["region"].as_choice(AUDIBLE_REGIONS)
+        # Word-boundary prefix normalization so "the" matches "The Great Courses"
+        # without catching names like "Theodore Sturgeon"
+        self._verbatim_prefixes = tuple(
+            f"{p.strip().lower()} "
+            for p in self.config["author_sort_verbatim_prefixes"].as_str_seq()
+            if p.strip()
+        )
+        self._verbatim_phrases = tuple(
+            p.strip().lower()
+            for p in self.config["author_sort_verbatim_phrases"].as_str_seq()
+            if p.strip()
+        )
+        self._copywords = {
+            w.lower().strip(".,")
+            for w in (
+                    list(self.config["author_sort_copywords"].as_str_seq())
+                    + list(self.config["author_sort_extra_copywords"].as_str_seq())
+            )
+            if w.strip()
+        }
+
+        self.album_template_fields["author_sort"] = self._tmpl_author_sort
         # Mapping of asin to cover art urls
         self.cover_art_urls = {}
         # stores paths of downloaded cover art to be used during import
@@ -480,7 +552,10 @@ class Audible(MetadataSourcePlugin):
             series_position = None
             content_group_description = None
 
-        authors = ", ".join([a.name for a in book.authors])
+        raw_authors = [a.name for a in book.authors]
+        if self.config["strip_author_roles"]:
+            raw_authors = self._clean_author_names(raw_authors)
+        authors = ", ".join(raw_authors)
         narrators = ", ".join([n.name for n in book.narrators])
         authors_and_narrators = ", ".join([authors, narrators])
         artists = authors_and_narrators if self.config["include_narrator_in_artists"] else authors
@@ -561,6 +636,70 @@ class Audible(MetadataSourcePlugin):
             label=book.publisher,
             **common_attributes,
         )
+
+    @staticmethod
+    def _clean_author_names(names: list[str]) -> list[str]:
+        """Filter secondary roles when primary authors exist, and strip role suffixes."""
+        filtered = [
+            n.strip()
+            for n in names
+            if n and n.strip() and n.strip().lower().rstrip(".") not in _STANDALONE_ROLES
+        ]
+        if not filtered:
+            return [n.strip() for n in names if n and n.strip()]
+
+        plain = [
+            n for n in filtered
+            if not _EDITOR_ROLE_RE.search(n) and not _SECONDARY_ROLE_RE.search(n)
+        ]
+        editors = [_EDITOR_ROLE_RE.sub("", n).strip() for n in filtered if _EDITOR_ROLE_RE.search(n)]
+        fallback = [_SECONDARY_ROLE_RE.sub("", n).strip() for n in filtered]
+
+        chosen = [n for n in (plain or editors or fallback) if n]
+        seen = set()
+        deduped = []
+        for n in chosen:
+            key = n.lower()
+            if key not in seen:
+                seen.add(key)
+                deduped.append(n)
+        return deduped or filtered
+
+    def _tmpl_author_sort(self, album) -> str:
+        """Format albumartist as 'Last, First', leaving corporate/group names verbatim."""
+        raw_artist = (album.get("albumartist") or "").strip()
+        if not raw_artist:
+            return "Unknown Author"
+
+        raw_entries = [e.strip() for e in _AUTHOR_SPLIT_RE.split(raw_artist) if e.strip()]
+        chosen = self._clean_author_names(raw_entries)
+
+        authors = []
+        for entry in chosen:
+            lower = entry.lower()
+            tokens = [t.strip(".,&()") for t in lower.split()]
+            if (
+                    any(lower.startswith(p) for p in self._verbatim_prefixes)
+                    or any(ph in lower for ph in self._verbatim_phrases)
+                    or any(t in self._copywords for t in tokens)
+            ):
+                authors.append(entry)
+                continue
+
+            parts = entry.split()
+            while parts:
+                if (
+                        parts[-1].lower().rstrip(",") in _NAME_SUFFIXES
+                        or parts[-1].rstrip(",.") in _CAPS_ONLY_SUFFIXES
+                ):
+                    parts.pop()
+                else:
+                    break
+            if not parts:
+                continue
+            authors.append(f"{parts[-1]}, {' '.join(parts[:-1])}" if len(parts) > 1 else parts[0])
+
+        return " & ".join(authors) if authors else raw_artist
 
     def track_for_id(self, track_id: str) -> None:
         self._log.debug("Searching for track {}", track_id)

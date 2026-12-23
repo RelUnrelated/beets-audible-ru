@@ -35,13 +35,16 @@ fetchart:
   sources: filesystem
 
 audible:
-  region: us                       # au, ca, de, es, fr, in, it, jp, us, uk
-  fetch_art: yes                   # Downloads Audible cover art on matched books
+  region: us
+  fetch_art: yes
   data_source_mismatch_penalty: 0.0
-  include_narrator_in_artists: no  # Keeps folder names strictly to the author
-  write_description_file: yes      # Writes desc.txt for Audiobookshelf
-  write_reader_file: yes           # Writes reader.txt for Audiobookshelf
+  include_narrator_in_artists: no
+  write_description_file: yes
+  write_reader_file: yes
   match_chapters: yes
+  strip_author_roles: yes
+  # Optional: add custom triggers on top of the built-in defaults
+  # author_sort_extra_copywords: [collective, podcast]
 
 # Converts "First Last" (including multi-author strings) to "Last, First"
 # while stripping academic/generational suffixes and non-author role credits
