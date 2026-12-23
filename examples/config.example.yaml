@@ -1,0 +1,86 @@
+# Example Beets configuration for beets-audible-ru + Audiobookshelf
+# Save as ~/.config/beets/config.yaml (or point $BEETSDIR to its directory)
+# Update the directory path below before running.
+
+directory: /path/to/audiobooks
+library: ~/.config/beets/audiobooks.db
+
+plugins: audible fetchart fromfilename inline edit
+
+# Disable MusicBrainz — audiobook lookups are handled by the audible plugin
+musicbrainz:
+  enabled: no
+
+replace:
+  '[\\/]': _
+  '^\.': _
+  '[\x00-\x1f]': _
+  '[<>:"\?\*\|]': _
+  # Omit '\.$': _ to keep trailing dots (e.g., "Sargent, Colin W.")
+  '\s+$': ''
+  '^\s+': ''
+  '^-': _
+
+import:
+  write: yes
+  copy: yes        # Safe default for testing; switch to copy: no / move: yes once verified
+  move: no
+  autotag: yes
+  timid: yes       # Always confirm matches interactively
+  incremental: yes # Tracks imported folders so you can stop/resume large backlogs
+
+# Copies local cover.jpg files on metadata.yml imports without scraping music art
+fetchart:
+  auto: yes
+  sources: filesystem
+
+audible:
+  region: us                       # au, ca, de, es, fr, in, it, jp, us, uk
+  fetch_art: yes                   # Downloads Audible cover art on matched books
+  data_source_mismatch_penalty: 0.0
+  include_narrator_in_artists: no  # Keeps folder names strictly to the author
+  write_description_file: yes      # Writes desc.txt for Audiobookshelf
+  write_reader_file: yes           # Writes reader.txt for Audiobookshelf
+  match_chapters: yes
+
+# Converts "First Last" (including multi-author strings) to "Last, First"
+# while stripping academic/generational suffixes and non-author role credits
+album_fields:
+  author_sort: |
+    suffixes = {
+        'jr', 'jr.', 'sr', 'sr.', 'ii', 'iii', 'iv',
+        'phd', 'ph.d.', 'psyd', 'psy.d.', 'md', 'm.d.',
+        'mph', 'm.p.h.', 'm.s.', 'msc', 'm.a.', 'lcsw', 'rn',
+        'edd', 'ed.d.', 'jd', 'j.d.', 'mba', 'd.o.',
+        'esq', 'esq.', 'obe', 'cbe', 'mbe', 'kbe',
+        'dphil', 'd.phil.', 'dvm', 'dds', 'lmft', 'lpc'
+    }
+    caps_only_suffixes = {'MA', 'MS', 'DO'}
+    ignore_roles = (
+        ' - illustrator', ' - translator', ' - foreword',
+        ' - introduction', ' - editor', ' - afterword',
+        ' — '
+    )
+    authors = []
+    for raw in albumartist.split(','):
+        name = raw.strip()
+        if not name or any(role in name.lower() for role in ignore_roles):
+            continue
+        parts = name.split()
+        while parts:
+            if parts[-1].lower().rstrip(',') in suffixes or parts[-1].rstrip(',.') in caps_only_suffixes:
+                parts.pop()
+            else:
+                break
+        if not parts:
+            continue
+        if len(parts) > 1:
+            authors.append(f"{parts[-1]}, {' '.join(parts[:-1])}")
+        else:
+            authors.append(parts[0])
+    return ' & '.join(authors) if authors else albumartist
+
+paths:
+  default: $author_sort/$album/$track - $title
+  singleton: Non-Album/$artist - $title
+  comp: $author_sort/$album/$track - $title
