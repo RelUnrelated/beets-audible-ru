@@ -1,3 +1,38 @@
+## About This Fork (`beets-audible-ru`)
+
+This fork of `beets-audible` (active branch: `ru-custom`) focuses on fixing upstream Audnex API regressions and improving match accuracy for large, heterogeneous audiobook libraries (such as Audiobookshelf ingestion pipelines).
+
+### Key Changes Over Upstream
+
+- **Embedded ASIN-First Lookup & Region Hints (`audible.py`):**
+  - Inspects local audio tags for embedded identifiers—including `CDEK`, `ASIN`, ISBN-10 (Tantor-style IDs), and OpenAudible base64-encoded `JSON` metadata—before falling back to text search.
+  - Uses extracted ASINs and region hints to query Audnex directly, bypassing noisy Audible search results and recovering delisted or out-of-print editions.
+- **Audnex `/chapters` 404 Fallback (`api.py`):**
+  - Catches HTTP `404` responses from the Audnex `/chapters` endpoint and synthesizes a single-chapter fallback using `runtimeLengthMin`, preventing valid books without chapter records from aborting the import.
+- **Audnex API & Retry Fixes (`api.py`):**
+  - Removed failing `&update=1` live-refresh parameters from Audnex requests.
+  - Fixed the retry backoff calculation (`sleep_time *= 2` instead of `sleep_time *= n`) so exponential backoff scales properly under rate limiting.
+  - Routed API error and rate-limit messages to `stderr` instead of `stdout`, keeping interactive `beet import` prompts clean and allowing errors to be redirected cleanly (e.g., `2>/tmp/beets-errors.log`).
+
+### Installing From This Fork
+
+Use one of the commands below instead of the upstream PyPI (`pip install beets-audible`) instructions in the original README:
+
+```bash
+pip install "git+[https://github.com/RelUnrelated/beets-audible-ru.git@ru-custom](https://github.com/RelUnrelated/beets-audible-ru.git@ru-custom)"
+```
+
+If you run `beets` inside `pipx`, inject the fork directly:
+
+```bash
+pipx inject beets "git+[https://github.com/RelUnrelated/beets-audible-ru.git@ru-custom](https://github.com/RelUnrelated/beets-audible-ru.git@ru-custom)"
+```
+
+Example beets configuration file for using this fork is at [examples/config.example.yaml](examples/config.example.yaml) (The author uses this configuration for output compatible with audiobookshelf.)
+
+---
+## Original Upstream README
+
 # Beets-audible: Organize Your Audiobook Collection With Beets
 
 This is a plugin that allows Beets to manage audiobook collections.
